@@ -1,85 +1,126 @@
+// Radar na ekranie ST7789 (320x240, SPI) + czujnik DFRobot C4001 (mmWave, UART)
+// Płytka: zakładam ESP32 – dostosuj piny poniżej do swojego połączenia.
+//
+// Biblioteki (Menedżer bibliotek): Adafruit GFX Library, Adafruit ST7735 and ST7789 Library.
+// Biblioteka C4001 jest w tym folderze (DFRobot_C4001.h/.cpp).
+//
+// UWAGA: C4001 mierzy odległość i prędkość celu, ale NIE kierunek (kąt).
+// Dlatego cel jest pokazany jako czerwony pierścień w odległości, w jakiej został wykryty.
+
 #include <Adafruit_GFX.h>
-#include <Adafruit_ST7735.h>
+#include <Adafruit_ST7789.h>
+#include <SPI.h>
+#include "DFRobot_C4001.h"
 
-// --- Definicje kolorów ---
-#define COLOR_BLACK  0x0000
-#define COLOR_WHITE  0xFFFF
-#define COLOR_RED    0xF800
-#define COLOR_DARKRED 0x8000
-#define COLOR_GREEN  0x07E0
-#define COLOR_CONE   0x07E0
+// --- Piny ekranu (SCK/MOSI = domyślne piny SPI płytki; ESP32: 18/23) ---
+#define TFT_CS   5
+#define TFT_DC   2
+#define TFT_RST  4
 
-// --- Ustawienia ekranu ---
-#define SCREEN_WIDTH  320
-#define SCREEN_HEIGHT 240
-#define MAX_RANGE_M   10.0f  // Maksymalna odległość w metrach
-#define MAX_RANGE_PIX 100    // Maksymalna odległość w pikselach
+// --- Piny czujnika C4001 (UART2 w ESP32) ---
+#define SENSOR_RX 16   // pin płytki podłączony do TX czujnika
+#define SENSOR_TX 17   // pin płytki podłączony do RX czujnika
 
-// --- Instancja ekranu ---
-Adafruit_ST7735 tft = Adafruit_ST77xx(SCREEN_WIDTH, SCREEN_HEIGHT);
+// --- Kolory (RGB565) ---
+#define COLOR_BLACK   0x0000
+#define COLOR_GREEN   0x07E0
+#define COLOR_DKGREEN 0x0260
+#define COLOR_RED     0xF800
+#define COLOR_WHITE   0xFFFF
 
-// --- Zmienne globalne ---
-int playerX = 160;  // Środek ekranu (poziomo)
-int playerY = 120;  // Środek ekranu (pionowo)
-int radarMaxR = MAX_RANGE_PIX;  // Maksymalny promień radaru
-int currentRadius = 0;           // Bieżąca odległość fali radaru
+// --- Geometria radaru ---
+#define SCREEN_W      320
+#define SCREEN_H      240
+#define MAX_RANGE_M   10.0f
+#define RADAR_R       110                 // promień w pikselach
+#define CX            (SCREEN_W / 2)
+#define CY            (SCREEN_H / 2)
 
-// --- Struktura do przechowywania celów ---
-struct Target {
-  int x;
-  int y;
-  unsigned long lastSeen;  // Czas ostatniego widzenia (w ms)
-};
+Adafruit_ST7789 tft(TFT_CS, TFT_DC, TFT_RST);
+DFRobot_C4001_UART radar(&Serial2, 9600, SENSOR_RX, SENSOR_TX);
 
-Target detectedTarget;
+float sweepAngle = 0;      // radiany
+int   lastX = CX, lastY = CY;
+int   blipR = -1;          // promień narysowanego pierścienia celu (-1 = brak)
+unsigned long lastRead = 0;
 
-// --- Funkcja rysująca cel ---
-void drawHumanBlip(int x, int y, bool active) {
-  if (active) {
-    tft.fillCircle(x, y, 5, COLOR_RED);  // Czerwony kolor dla aktywnego celu
+void drawGrid() {
+  for (int i = 1; i <= 4; i++) tft.drawCircle(CX, CY, RADAR_R * i / 4, COLOR_DKGREEN);
+  tft.drawFastHLine(CX - RADAR_R, CY, 2 * RADAR_R, COLOR_DKGREEN);
+  tft.drawFastVLine(CX, CY - RADAR_R, 2 * RADAR_R, COLOR_DKGREEN);
+}
+
+void drawInfo(bool found, float range, float speed) {
+  tft.fillRect(0, 0, 110, 36, COLOR_BLACK);
+  tft.setTextSize(2);
+  tft.setCursor(2, 2);
+  if (found) {
+    tft.setTextColor(COLOR_RED);
+    tft.print(range, 1); tft.print(" m");
+    tft.setCursor(2, 20);
+    tft.print(speed, 1); tft.print(" m/s");
   } else {
-    tft.fillCircle(x, y, 5, COLOR_DARKRED);  // Ciemnoczerwony kolor dla nieaktywnego celu
+    tft.setTextColor(COLOR_GREEN);
+    tft.print("brak celu");
   }
 }
 
-// --- Funkcja rysująca falę skanera ---
-void drawSweepWave(int radius, uint16_t col) {
-  tft.fillCircle(playerX, playerY, radius, col);
+void updateTarget() {
+  bool found = radar.getTargetNumber() > 0;
+  float range = 0, speed = 0;
+  if (found) {
+    range = radar.getTargetRange();
+    speed = radar.getTargetSpeed();
+  }
+
+  // zmaż poprzedni pierścień
+  if (blipR >= 0) {
+    tft.drawCircle(CX, CY, blipR, COLOR_BLACK);
+    tft.drawCircle(CX, CY, blipR + 1, COLOR_BLACK);
+    blipR = -1;
+    drawGrid();
+  }
+  if (found && range <= MAX_RANGE_M) {
+    blipR = (int)(range / MAX_RANGE_M * RADAR_R);
+    tft.drawCircle(CX, CY, blipR, COLOR_RED);
+    tft.drawCircle(CX, CY, blipR + 1, COLOR_RED);
+  }
+  drawInfo(found, range, speed);
 }
 
-// --- Funkcja inicjalizacji ---
 void setup() {
-  tft.begin();
-  tft.setRotation(1);  // Obrót ekranu (dostosuj do konfiguracji)
+  tft.init(240, 320);        // ST7789 320x240
+  tft.setRotation(1);        // poziomo; zmień na 3, jeśli obraz jest odwrócony
   tft.fillScreen(COLOR_BLACK);
+  drawGrid();
 
-  // Inicjalizacja celu
-  detectedTarget.lastSeen = 0;
+  tft.setTextSize(2);
+  tft.setTextColor(COLOR_WHITE);
+  tft.setCursor(2, 2);
+  tft.print("Start czujnika...");
+
+  while (!radar.begin()) {
+    delay(1000);             // czekamy aż czujnik odpowie
+  }
+  radar.setSensorMode(eSpeedMode);   // tryb pomiaru odległości i prędkości
+  tft.fillRect(0, 0, 200, 20, COLOR_BLACK);
 }
 
-// --- Funkcja głównej pętli ---
 void loop() {
-  // --- 1. Rysowanie fali skanera ---
-  currentRadius = (millis() % (radarMaxR * 2)) / 2;  // Wzór na falę skanera
-  drawSweepWave(currentRadius, COLOR_GREEN);
+  // 1. Linia skanująca (stara linia jest zamazywana na czarno)
+  tft.drawLine(CX, CY, lastX, lastY, COLOR_BLACK);
+  drawGrid();
+  sweepAngle += 0.08f;
+  if (sweepAngle > TWO_PI) sweepAngle -= TWO_PI;
+  lastX = CX + (int)(cosf(sweepAngle) * RADAR_R);
+  lastY = CY + (int)(sinf(sweepAngle) * RADAR_R);
+  tft.drawLine(CX, CY, lastX, lastY, COLOR_GREEN);
 
-  // --- 2. Logika wykrywania celu ---
-  // Przykład: cel pojawia się co 5 sekund w losowym miejscu
-  if (millis() % 5000 == 0) {
-    // Losowe położenie celu (w promieniu radaru)
-    detectedTarget.x = playerX + random(-radarMaxR, radarMaxR);
-    detectedTarget.y = playerY + random(-radarMaxR, radarMaxR);
-    detectedTarget.lastSeen = millis();  // Zapisujemy czas widzenia
+  // 2. Odczyt czujnika co 200 ms
+  if (millis() - lastRead >= 200) {
+    lastRead = millis();
+    updateTarget();
   }
 
-  // --- 3. Sprawdzanie, czy cel nadal jest widoczny ---
-  if (detectedTarget.lastSeen != 0 && (millis() - detectedTarget.lastSeen) < 2000) {
-    drawHumanBlip(detectedTarget.x, detectedTarget.y, true);  // Rysujemy cel w czerwonym kolorze
-  } else {
-    // Jeśli cel przestał być widoczny, usuwamy go
-    drawHumanBlip(detectedTarget.x, detectedTarget.y, false);
-    detectedTarget.lastSeen = 0;  // Resetujemy czas
-  }
-
-  delay(50);  // Opóźnienie dla płynnego ruchu
+  delay(20);
 }
