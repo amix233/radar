@@ -401,7 +401,7 @@ uint8_t DFRobot_C4001::getTargetNumber(void)
       _buffer.speed  = data.target.speed/100.0;
       _buffer.energy = data.target.energy;
     }else{
-      _buffer.number = 1;
+      // brak celu w tej ramce: trzymamy poprzedni wynik, zerujemy po 10 pustych odczytach
       if(flash_number++ > 10){
         _buffer.number = 0;
         _buffer.range  = 0;
@@ -409,7 +409,7 @@ uint8_t DFRobot_C4001::getTargetNumber(void)
         _buffer.energy = 0;
       }
     }
-    return data.target.number;
+    return _buffer.number;
   }
 }
 
@@ -830,10 +830,15 @@ int16_t DFRobot_C4001_UART::readReg(uint8_t reg, uint8_t *data, uint8_t len)
 {
   uint16_t i = 0;
   uint32_t nowtime = millis();
+  uint32_t lastByte = nowtime;
   while(millis() - nowtime < TIME_OUT){
     while(_serial->available() > 0){
       if(i == len) return len;
       data[i++] = _serial->read();
+      lastByte = millis();
+    }
+    if(idleTimeout > 0 && i > 0 && (millis() - lastByte) >= idleTimeout){
+      break;   // ramka odebrana, linia ucichła
     }
   }
   len = reg;

@@ -50,15 +50,25 @@ void drawGrid() {
   tft.drawFastVLine(CX, CY - RADAR_R, 2 * RADAR_R, COLOR_DKGREEN);
 }
 
+// Pierścień celu (rysowany ponownie po każdym przejściu linii skanującej)
+void drawBlip(uint16_t col) {
+  if (blipR < 0) return;
+  tft.drawCircle(CX, CY, blipR, col);
+  tft.drawCircle(CX, CY, blipR + 1, col);
+}
+
+// Tekst w rogach ekranu, poza kołem radaru, żeby linia skanująca go nie zamazywała.
+// Górny lewy róg: odległość, dolny lewy róg: prędkość (każdy maks. 9 znaków przy rozmiarze 2).
 void drawInfo(bool found, float range, float speed) {
-  tft.fillRect(0, 0, 110, 36, COLOR_BLACK);
   tft.setTextSize(2);
+  tft.fillRect(0, 0, 110, 18, COLOR_BLACK);
+  tft.fillRect(0, SCREEN_H - 18, 110, 18, COLOR_BLACK);
   tft.setCursor(2, 2);
   if (found) {
     tft.setTextColor(COLOR_RED);
-    tft.print(range, 1); tft.print(" m");
-    tft.setCursor(2, 20);
-    tft.print(speed, 1); tft.print(" m/s");
+    tft.print(range, 1); tft.print("m");
+    tft.setCursor(2, SCREEN_H - 16);
+    tft.print(speed, 1); tft.print("m/s");
   } else {
     tft.setTextColor(COLOR_GREEN);
     tft.print("brak celu");
@@ -73,17 +83,15 @@ void updateTarget() {
     speed = radar.getTargetSpeed();
   }
 
-  // zmaż poprzedni pierścień
-  if (blipR >= 0) {
-    tft.drawCircle(CX, CY, blipR, COLOR_BLACK);
-    tft.drawCircle(CX, CY, blipR + 1, COLOR_BLACK);
-    blipR = -1;
-    drawGrid();
+  int newR = -1;
+  if (found && range > 0 && range <= MAX_RANGE_M) {
+    newR = (int)(range / MAX_RANGE_M * RADAR_R);
   }
-  if (found && range <= MAX_RANGE_M) {
-    blipR = (int)(range / MAX_RANGE_M * RADAR_R);
-    tft.drawCircle(CX, CY, blipR, COLOR_RED);
-    tft.drawCircle(CX, CY, blipR + 1, COLOR_RED);
+  if (newR != blipR) {        // przerysuj tylko gdy cel się przesunął
+    drawBlip(COLOR_BLACK);
+    blipR = newR;
+    drawGrid();
+    drawBlip(COLOR_RED);
   }
   drawInfo(found, range, speed);
 }
@@ -103,7 +111,9 @@ void setup() {
     delay(1000);             // czekamy aż czujnik odpowie
   }
   radar.setSensorMode(eSpeedMode);   // tryb pomiaru odległości i prędkości
-  tft.fillRect(0, 0, 200, 20, COLOR_BLACK);
+  radar.idleTimeout = 15;            // odczyt kończy się po ramce, a nie po 100 ms
+  tft.fillRect(0, 0, 220, 20, COLOR_BLACK);
+  drawGrid();
 }
 
 void loop() {
@@ -115,9 +125,10 @@ void loop() {
   lastX = CX + (int)(cosf(sweepAngle) * RADAR_R);
   lastY = CY + (int)(sinf(sweepAngle) * RADAR_R);
   tft.drawLine(CX, CY, lastX, lastY, COLOR_GREEN);
+  drawBlip(COLOR_RED);       // odnów pierścień zamazany przez starą linię
 
-  // 2. Odczyt czujnika co 200 ms
-  if (millis() - lastRead >= 200) {
+  // 2. Odczyt czujnika co 200 ms (tylko gdy przyszły dane, więc nie blokuje pętli)
+  if (millis() - lastRead >= 200 && Serial2.available() > 0) {
     lastRead = millis();
     updateTarget();
   }

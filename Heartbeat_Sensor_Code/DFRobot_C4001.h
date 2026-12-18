@@ -439,6 +439,12 @@ public:
 #endif
 
   bool begin(void);
+  /**
+   * @brief Gdy > 0: readReg() kończy odczyt, jeśli po odebraniu danych linia milczy
+   * @n     przez tyle ms (zamiast czekać pełne TIME_OUT). 0 = oryginalne zachowanie.
+   * @n     Ustawiaj dopiero po konfiguracji czujnika.
+   */
+  uint16_t idleTimeout = 0;
 protected:
   virtual void writeReg(uint8_t reg, uint8_t *data, uint8_t len);
   virtual int16_t readReg(uint8_t reg, uint8_t *data, uint8_t len);
